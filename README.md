@@ -22,3 +22,7 @@ gradle :app:assembleDebug
 يبني مسار GitHub Actions المشروع ويُرفق APK بعد نجاح الاختبارات والبناء. للاختبار على الجهاز، استخدم المعاينة ثم اختر Future Magic في قارئ الشاشة، وتنقّل بين عناصر عربية وإنجليزية وصينية وافتح «آخر طلب قراءة من خارج التطبيق».
 
 تُوجّه الحروف اللاتينية إلى الصوت الإنجليزي، والعربية إلى العربي، وحروف هان إلى الصيني، حتى إذا أرسل قارئ الشاشة تلميحًا بلغة مختلفة. تُسمّى الإصدارات التجريبية التالية 0.1 test 2 ثم 0.1 test 3، ويُسمّى الإصدار المستقر 0.1. يزداد versionCode عند كل تحديث.
+
+
+## Independent installation
+Package app.futuremagic.tts.compat installs alongside the old app.futuremagic.tts.voices. Reconfigure voices in this version. Do not remove the working speech engine before testing. This debug-signed package is not an in-place update.

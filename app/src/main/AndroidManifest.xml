@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
  <queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
- <application android:label="Future Magic TTS 0.1 test 4" android:supportsRtl="true" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light">
+ <application android:label="Future Magic TTS 0.1 Test 4 مستقل" android:supportsRtl="true" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light">
  <activity android:name="app.futuremagic.tts.Settings" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
  <activity android:name="app.futuremagic.tts.CheckVoiceData" android:exported="true"><intent-filter><action android:name="android.speech.tts.engine.CHECK_TTS_DATA"/><category android:name="android.intent.category.DEFAULT"/></intent-filter></activity>
  <service android:name="app.futuremagic.tts.Engine" android:exported="true">

@@ -5,11 +5,11 @@ android {
     namespace 'app.futuremagic.tts'
     compileSdk 35
     defaultConfig {
-        applicationId 'app.futuremagic.tts.voices'
+        applicationId 'app.futuremagic.tts.compat'
         minSdk 29
         targetSdk 34
-        versionCode 10
-        versionName '0.1 test 4'
+        versionCode 11
+        versionName '0.1 test 4 installable'
     }
     kotlinOptions { jvmTarget = "1.8" }
     compileOptions {

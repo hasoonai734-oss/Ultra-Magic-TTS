@@ -11,7 +11,7 @@ final class Engines {
         PackageManager pm=c.getPackageManager();
         for(ResolveInfo info:pm.queryIntentServices(new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE),0)) {
             String pkg=info.serviceInfo.packageName;
-            if(!pkg.equals(c.getPackageName()) && !pkg.equals("app.futuremagic.tts")) result.put(pkg,info.loadLabel(pm).toString());
+            if(!pkg.equals(c.getPackageName()) && !pkg.equals("app.futuremagic.tts") && !pkg.startsWith("app.futuremagic.tts.")) result.put(pkg,info.loadLabel(pm).toString());
         }
         return result;
     }
