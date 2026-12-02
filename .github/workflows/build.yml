@@ -1,0 +1,30 @@
+name: Build Android APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - run: sdkmanager "ndk;27.2.12479018" "platforms;android-35"
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+      - run: bash checks/run.sh
+      - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" gradle :app:assembleDebug
+      - run: cp app/build/outputs/apk/debug/app-debug.apk FutureMagicTTS-0.1-test-3.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FutureMagicTTS-APK
+          path: FutureMagicTTS-0.1-test-3.apk
+      - name: Publish test APK
+        if: github.ref == 'refs/heads/stability-test-3'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v0.1-test-3 >/dev/null 2>&1 || gh release create v0.1-test-3 --target "$GITHUB_SHA" --prerelease --title "Future Magic TTS 0.1 test 3" --notes "Experimental stability fix; debug-signed; device testing required."
+          gh release upload v0.1-test-3 FutureMagicTTS-0.1-test-3.apk --clobber

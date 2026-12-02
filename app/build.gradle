@@ -1,0 +1,28 @@
+plugins { id 'com.android.application' version '8.7.3'
+    id 'org.jetbrains.kotlin.android' version '2.0.21'
+}
+android {
+    namespace 'app.futuremagic.tts'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'app.futuremagic.tts.voices'
+        minSdk 29
+        targetSdk 34
+        versionCode 9
+        versionName '0.1 test 3'
+    }
+    kotlinOptions { jvmTarget = "1.8" }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+android.sourceSets.main.jniLibs.srcDir(layout.buildDirectory.dir("generated/futuremagic/jniLibs"))
+def nativePcm = tasks.register('buildRustPcm', Exec) {
+    workingDir rootDir
+    commandLine 'bash', 'native/build.sh'
+    inputs.files rootProject.fileTree('native')
+    outputs.dir layout.buildDirectory.dir('generated/futuremagic/jniLibs')
+}
+tasks.named('preBuild').configure { dependsOn nativePcm }
