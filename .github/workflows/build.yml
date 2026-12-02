@@ -19,22 +19,22 @@ jobs:
       - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
       - run: bash checks/run.sh
       - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" gradle :app:assembleDebug
-      - run: cp app/build/outputs/apk/debug/app-debug.apk FutureMagicTTS-0.1-test-4-installable.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk FutureMagicTTS-0.1-test-5.apk
       - name: Verify signed APK and independent package
         run: |
-          APK=FutureMagicTTS-0.1-test-4-installable.apk
+          APK=FutureMagicTTS-0.1-test-5.apk
           TOOLS=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           test -n "$TOOLS"
           "$TOOLS" verify --verbose --print-certs "$APK"
-          "$(dirname "$TOOLS")/aapt" dump badging "$APK" | grep -F "package: name='app.futuremagic.tts.compat'"
+          "$(dirname "$TOOLS")/aapt" dump badging "$APK" | grep -F "package: name='app.futuremagic.tts.compat5'"
       - uses: actions/upload-artifact@v4
         with:
           name: FutureMagicTTS-APK
-          path: FutureMagicTTS-0.1-test-4-installable.apk
+          path: FutureMagicTTS-0.1-test-5.apk
       - name: Publish test APK
-        if: github.ref == 'refs/heads/stability-test-4-installable'
+        if: github.ref == 'refs/heads/stability-test-5'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v0.1-test-4-installable >/dev/null 2>&1 || gh release create v0.1-test-4-installable --target "$GITHUB_SHA" --prerelease --title "Future Magic TTS 0.1 test 4 installable" --notes "Independent package; does not overwrite the previous engine. Select your installed TTS voices in settings before enabling. Debug-signed; device testing required."
-          gh release upload v0.1-test-4-installable FutureMagicTTS-0.1-test-4-installable.apk --clobber
+          gh release view v0.1-test-5 >/dev/null 2>&1 || gh release create v0.1-test-5 --target "$GITHUB_SHA" --prerelease --title "Future Magic TTS 0.1 test 5" --notes "Independent package; does not overwrite the previous engine. Select your installed TTS voices in settings before enabling. Debug-signed; device testing required."
+          gh release upload v0.1-test-5 FutureMagicTTS-0.1-test-5.apk --clobber

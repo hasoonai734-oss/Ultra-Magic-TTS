@@ -12,6 +12,44 @@ public class Engine extends RouterService {
     private TextToSpeech active;
     private final Map<String,TextToSpeech> clients=new ConcurrentHashMap<>();
     private final Map<TextToSpeech,String> voiceConfig=new HashMap<>();
+    private final AtomicLong requestIds=new AtomicLong();
+    private volatile long currentRequest;
+    private volatile long requestStarted;
+    private volatile int currentCaller;
+    private volatile long lastStopElapsed;
+    private static final class OutputClosed extends IOException { final int code; OutputClosed(int code){super("output-closed code="+code);this.code=code;} }
+    private final class Output {
+        final SynthesisCallback callback;final int token;final boolean paced;
+        long accepted,firstAt;int rate;
+        boolean started;
+        Output(SynthesisCallback callback,int token){this.callback=callback;this.token=token;this.paced=!callback.getClass().getSimpleName().contains("FileSynthesis");}
+        void begin(int sourceRate)throws IOException {
+            if(started)return;
+            check(token);
+            rate=sourceRate>=8000&&sourceRate<=48000?sourceRate:Wave.RATE;
+            int code=callback.start(rate,AudioFormat.ENCODING_PCM_16BIT,1);
+            if(code!=TextToSpeech.SUCCESS)throw new OutputClosed(code);
+            started=true;firstAt=SystemClock.elapsedRealtime();
+            record("output-start rate="+rate+" max="+callback.getMaxBufferSize()+" type="+callback.getClass().getSimpleName()+" paced="+paced);
+        }
+        void write(byte[] data,int n)throws IOException {
+            check(token);
+            if(paced){
+                // Limit synthesized audio ahead of wall-clock playback to 180ms.
+                // Android's queue also supplies backpressure; no busy wait.
+                long target=firstAt+accepted*1000L/(2L*rate)-180;
+                while(SystemClock.elapsedRealtime()<target){
+                    check(token);
+                    SystemClock.sleep(Math.min(10,Math.max(1,target-SystemClock.elapsedRealtime())));
+                }
+            }
+            check(token);
+            int code=callback.audioAvailable(data,0,n);
+            if(code!=TextToSpeech.SUCCESS)throw new OutputClosed(code);
+            accepted+=n;
+        }
+        int finish(){return callback.hasFinished()?TextToSpeech.SUCCESS:callback.done();}
+    }
     private static final class StageFailure extends IOException { StageFailure(String stage){super(stage);} }
     private static String detail(Throwable e){
         if(e instanceof StageFailure || e instanceof Wave.Invalid)return e.getMessage();
@@ -47,7 +85,8 @@ public class Engine extends RouterService {
             safeStop(active);
             active=null;
         }
-        Diagnostics.note(this,"stop requested");
+        lastStopElapsed=SystemClock.elapsedRealtime();
+        Diagnostics.note(this,"stop requested id="+currentRequest+" callerUid="+currentCaller+" elapsedMs="+(lastStopElapsed-requestStarted)+" token="+generation.token());
     }
     @Override public void onDestroy(){
         onStop();
@@ -106,7 +145,7 @@ public class Engine extends RouterService {
         }
         throw new IOException("Requested language voice unavailable");
     }
-    private void render(TextToSpeech t,String text,File file,int token,SynthesisCallback callback,AtomicBoolean emitted) throws Exception {
+    private void render(TextToSpeech t,String text,File file,int token,Output output,AtomicBoolean emitted) throws Exception {
         // Complete and validate a bounded file before forwarding it. Avoid
         // overflowing the Binder audio queue when playback applies backpressure.
         CountDownLatch done=new CountDownLatch(1);
@@ -159,18 +198,19 @@ public class Engine extends RouterService {
             if(info==null)throw new StageFailure("missing-wav");
             record("wav-ready "+route+" rate="+info.rate+" bytes="+info.length+" callbacks="+bytes.get()+" sourceRate="+sampleRate.get());
             check(token);
-            Wave.convert(file,callback.getMaxBufferSize(),(buf,n)->{
-                check(token);
+            // The upstream engine is healthy once its completed WAV is validated.
+            // Do not stop/reconnect it merely because downstream playback closed.
+            completed=true;
+            synchronized(activeLock){if(active==t)active=null;}
+            output.begin(info.rate);
+            int chunk=Math.min(2048,output.callback.getMaxBufferSize())&~1;
+            if(chunk<2)throw new StageFailure("invalid-output-buffer");
+            Wave.convert(file,chunk,output.rate,(buf,n)->{
                 if(n<=0)return;
-                int code=callback.audioAvailable(buf,0,n);
-                if(code!=TextToSpeech.SUCCESS){
-                    check(token);
-                    throw new StageFailure("reader-audio-code="+code);
-                }
+                output.write(buf,n);
                 emitted.set(true);
             });
             if(!emitted.get())throw new StageFailure("empty-converted-audio");
-            completed=true;
         }finally{
             synchronized(activeLock){
                 if(active==t){
@@ -185,13 +225,15 @@ public class Engine extends RouterService {
         final int token=generation.token();
         previewRequest=req.getCallerUid()==android.os.Process.myUid();
         route="request";
-        record("request "+token);
+        currentRequest=requestIds.incrementAndGet();currentCaller=req.getCallerUid();requestStarted=SystemClock.elapsedRealtime();
+        Output output=new Output(callback,token);
+        record("request "+token+" id="+currentRequest+" callerUid="+currentCaller+" chars="+req.getCharSequenceText().length());
         try{
             check(token);
             String hint=Engines.locale(req.getLanguage(),req.getCountry(),req.getVariant()).toLanguageTag();
             Map<String,String> engines=Engines.list(this);
             if(engines.isEmpty())throw new IOException("No installed engine");
-            if(callback.start(Wave.RATE,AudioFormat.ENCODING_PCM_16BIT,1)!=TextToSpeech.SUCCESS)throw new IOException("Reader rejected start");
+
             for(Router.Part part:detection.route(req.getCharSequenceText(),hint)){
                 check(token);
                 if(part.text.trim().isEmpty())continue;
@@ -209,9 +251,10 @@ public class Engine extends RouterService {
                             t.setPitch(Math.max(.01f,req.getPitch()/100f));
                             t.setSpeechRate(Math.max(.01f,req.getSpeechRate()/100f));
                             file=File.createTempFile("speech",".wav",getCacheDir());
-                            render(t,segment,file,token,callback,emitted);
+                            render(t,segment,file,token,output,emitted);
                             spoken=true;
-                        }catch(InterruptedIOException cancel){throw cancel;}
+                        }catch(OutputClosed closed){throw closed;}
+                        catch(InterruptedIOException cancel){throw cancel;}
                         catch(Exception failure){
                             check(token);
                             record("segment failure "+route+" "+detail(failure)+" emitted="+emitted.get()+" attempt="+(attempt+1));
@@ -221,13 +264,27 @@ public class Engine extends RouterService {
                     }
                 }
             }
-            check(token);callback.done();record("done "+token);
-        }catch(InterruptedIOException cancelled){record("cancelled "+token);}
-        catch(Exception|LinkageError failure){
+            check(token);
+            if(!output.started)output.begin(Wave.RATE);
+            int code=output.finish();
+            record("done "+token+" id="+currentRequest+" code="+code+" bytes="+output.accepted);
+        }catch(OutputClosed closed){
+            // AOSP may return ERROR for a stopped callback before onStop arrives.
+            // A closed callback cannot be reopened or replayed. Avoid raising a
+            // second synthesis error and provoking further stop/retry cycles.
+            long rejectedAt=SystemClock.elapsedRealtime();
+            for(int i=0;i<5&&generation.token()==token;i++)SystemClock.sleep(4);
+            boolean cancelled=generation.token()!=token||closed.code==-2;
+            record("output-closed id="+currentRequest+" code="+closed.code+" accepted="+output.accepted+" rate="+output.rate+" cancelled="+cancelled+" sinceStartMs="+(rejectedAt-requestStarted));
+        }catch(InterruptedIOException cancelled){
+            record("cancelled "+token+" id="+currentRequest+" bytes="+output.accepted);
+        }catch(Exception|LinkageError failure){
             if(generation.token()==token){
                 record("failed "+route+" "+detail(failure));
-                try{callback.error(TextToSpeech.ERROR_SYNTHESIS);callback.done();}catch(RuntimeException ignored){}
+                try{if(!callback.hasFinished())callback.error(TextToSpeech.ERROR_SYNTHESIS);}catch(RuntimeException ignored){}
             }
+        }finally{
+            try{if(!callback.hasFinished())output.finish();}catch(RuntimeException ignored){}
         }
     }
 }

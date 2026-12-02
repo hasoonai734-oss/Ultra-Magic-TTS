@@ -22,6 +22,10 @@ public class Check {
             ByteArrayOutputStream out=new ByteArrayOutputStream();
             Wave.convert(f,2,(buf,n)->out.write(buf,0,n));
             if(!Arrays.equals(out.toByteArray(),new byte[]{1,0,2,0}))throw new AssertionError();
+            out.reset(); Wave.convert(f,2,24000,(buf,n)->out.write(buf,0,n));
+            if(!Arrays.equals(out.toByteArray(),new byte[]{1,0,2,0}))throw new AssertionError("Native rate passthrough");
+            final int[] calls={0};
+            try{Wave.convert(f,2,24000,(buf,n)->{if(++calls[0]==2)throw new IOException("closed output");});throw new AssertionError("Output rejection ignored");}catch(IOException expected){if(calls[0]!=2)throw new AssertionError();}
             header[24]=(byte)224; header[25]=46;
             java.nio.file.Files.write(f.toPath(),header); out.reset();
             Wave.convert(f,4,(buf,n)->out.write(buf,0,n));

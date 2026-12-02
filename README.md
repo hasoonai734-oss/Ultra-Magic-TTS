@@ -26,3 +26,6 @@ gradle :app:assembleDebug
 
 ## Independent installation
 Package app.futuremagic.tts.compat installs alongside the old app.futuremagic.tts.voices. Reconfigure voices in this version. Do not remove the working speech engine before testing. This debug-signed package is not an in-place update.
+
+## Test 5
+Native output sample rate, direct PCM16 copy, smaller paced output chunks, delayed callback start, request IDs, caller UID and cancellation diagnostics. Downstream rejection is terminal; no duplicate error or engine shutdown for an already validated WAV. Separate test package, actual phone test required.

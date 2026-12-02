@@ -63,8 +63,22 @@ final class Wave {
             size-=n;
         }
     }
-    static void convert(File file,int max,Sink sink)throws IOException{
+    static void convert(File file,int max,Sink sink)throws IOException{convert(file,max,RATE,sink);}
+    static void convert(File file,int max,int targetRate,Sink sink)throws IOException{
+        if(targetRate<1000||targetRate>384000)throw new Invalid("target-rate-invalid");
         Info info=inspect(file);
+        if(info.rate==targetRate&&info.channels==1&&info.bits==16&&info.format==1){
+            try(RandomAccessFile in=new RandomAccessFile(file,"r")){
+                in.seek(info.offset);
+                byte[] buf=new byte[max&~1];
+                if(buf.length<2)throw new Invalid("wav-buffer-too-small");
+                for(long remaining=info.length;remaining>0;){
+                    int n=(int)Math.min(remaining,buf.length);
+                    in.readFully(buf,0,n);sink.write(buf,n);remaining-=n;
+                }
+            }
+            return;
+        }
         try(DataInputStream in=new DataInputStream(new BufferedInputStream(new FileInputStream(file)))){
             skip(in,info.offset);
             int rate=info.rate,channels=info.channels,bits=info.bits,format=info.format;
@@ -85,10 +99,10 @@ final class Wave {
                 }
                 int sample=sum/channels;
                 if(pos==0)prev=sample;
-                phase+=RATE;
+                phase+=targetRate;
                 while(phase>=rate){
                     phase-=rate;
-                    int output=sample-(sample-prev)*phase/RATE;
+                    int output=sample-(sample-prev)*phase/targetRate;
                     buf[used++]=(byte)output;buf[used++]=(byte)(output>>8);
                     if(used==buf.length){sink.write(buf,used);used=0;}
                 }
