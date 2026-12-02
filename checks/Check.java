@@ -29,6 +29,17 @@ public class Check {
         } finally { f.delete(); }
         routing("تشغيل YouTube ثم 中文","ar","en","ar","zh");
         routing("تحميل APK","ar","en");
+        String longText=String.join(" ",Collections.nCopies(400,"في هذه الجملة الطويلة نختبر استمرار القراءة."));
+        List<String> blocks=Segments.split(longText,240);
+        if(blocks.size()<10||!longText.equals(String.join("",blocks)))throw new AssertionError("Lost long text");
+        for(String block:blocks)if(block.length()>240)throw new AssertionError("Oversize text");
+        File broken=File.createTempFile("truncated",".wav");
+        try{
+            byte[] truncated={82,73,70,70,40,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,(byte)192,93,0,0,(byte)128,(byte)187,0,0,2,0,16,0,100,97,116,97,4,0,0,0,1};
+            java.nio.file.Files.write(broken.toPath(),truncated);
+            try{Wave.inspect(broken);throw new AssertionError("Accepted truncated WAV");}
+            catch(Wave.Invalid expected){}
+        }finally{broken.delete();}
         routing("تحميل APK 中文","ar","en","zh");
         for(int i=0;i<1000;i++){SpeechSession x=new SpeechSession();int t=x.token();x.cancel();try{x.check(t);throw new AssertionError("Old token survived");}catch(InterruptedIOException expected){}x.check(x.token());}
         String[] expectedLanguages = {"en", "ar", "en", "zh", "en"};

@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-java -m jdk.compiler/com.sun.tools.javac.Main -d "$out" app/src/main/java/app/futuremagic/tts/{Router,Wave,Pcm,SpeechSession,EngineOrder}.java checks/Check.java
+java -m jdk.compiler/com.sun.tools.javac.Main -d "$out" app/src/main/java/app/futuremagic/tts/{Router,Wave,Pcm,SpeechSession,EngineOrder,Segments}.java checks/Check.java
 rustc --edition=2021 --test native/pcm.rs -o "$out/pcm_test"
 "$out/pcm_test"
 rustc --edition=2021 --crate-type staticlib -C panic=abort native/pcm.rs -o "$out/core.a"

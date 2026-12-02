@@ -11,6 +11,13 @@ public class Engine extends RouterService {
     private final Object activeLock=new Object();
     private TextToSpeech active;
     private final Map<String,TextToSpeech> clients=new ConcurrentHashMap<>();
+    private final Map<TextToSpeech,String> voiceConfig=new HashMap<>();
+    private static final class StageFailure extends IOException { StageFailure(String stage){super(stage);} }
+    private static String detail(Throwable e){
+        if(e instanceof StageFailure || e instanceof Wave.Invalid)return e.getMessage();
+        StackTraceElement[] s=e.getStackTrace();
+        return e.getClass().getSimpleName()+(s.length==0?"":" at "+s[0].getClassName()+"."+s[0].getMethodName()+":"+s[0].getLineNumber());
+    }
     private volatile String[] loaded={"eng","USA",""};
     private Detection detection;
     static volatile String lastExternal="لم يصل طلب قراءة خارجي منذ تشغيل الخدمة";
@@ -73,6 +80,7 @@ public class Engine extends RouterService {
         if(t==null)return;
         for(Map.Entry<String,TextToSpeech> e:clients.entrySet())
             if(e.getValue()==t) clients.remove(e.getKey(),t);
+        voiceConfig.remove(t);
         safeShutdown(t);
     }
     private TextToSpeech select(Locale locale,Map<String,String> engines,int token) throws Exception {
@@ -84,7 +92,9 @@ public class Engine extends RouterService {
             try{
                 t=connect(pkg,token);
                 String voice=getSharedPreferences("voices",0).getString(Voices.key(locale.getLanguage(),pkg),"");
-                if(Voices.apply(t,locale,voice)){
+                String config=locale.toLanguageTag()+"/"+voice;
+                if(config.equals(voiceConfig.get(t)) || Voices.apply(t,locale,voice)){
+                    voiceConfig.put(t,config);
                     check(token);
                     route=locale.toLanguageTag()+" "+pkg;
                     record("selected "+route);
@@ -92,75 +102,76 @@ public class Engine extends RouterService {
                 }
                 record("voice unavailable "+locale.toLanguageTag()+" "+pkg);
             }catch(InterruptedIOException cancel){throw cancel;}
-            catch(Exception e){record("selection failure "+pkg+" "+e.getClass().getSimpleName());discard(t);}
+            catch(Exception e){record("selection failure "+pkg+" "+detail(e));discard(t);}
         }
         throw new IOException("Requested language voice unavailable");
     }
     private void render(TextToSpeech t,String text,File file,int token,SynthesisCallback callback,AtomicBoolean emitted) throws Exception {
-        ArrayBlockingQueue<byte[]> chunks=new ArrayBlockingQueue<>(128);
+        // Complete and validate a bounded file before forwarding it. Avoid
+        // overflowing the Binder audio queue when playback applies backpressure.
         CountDownLatch done=new CountDownLatch(1);
         String id=UUID.randomUUID().toString();
-        AtomicBoolean closed=new AtomicBoolean(), success=new AtomicBoolean(), overflow=new AtomicBoolean();
-        AtomicReference<int[]> format=new AtomicReference<>();
+        AtomicInteger result=new AtomicInteger(Integer.MIN_VALUE);
+        AtomicInteger sampleRate=new AtomicInteger();
+        AtomicLong bytes=new AtomicLong();
         UtteranceProgressListener listener=new UtteranceProgressListener(){
             public void onStart(String key){}
             public void onBeginSynthesis(String key,int rate,int encoding,int channels){
-                if(id.equals(key)&&!closed.get()) format.set(new int[]{rate,encoding,channels});
+                if(id.equals(key))sampleRate.set(rate);
             }
             public void onAudioAvailable(String key,byte[] audio){
-                if(!id.equals(key)||closed.get()||generation.token()!=token||audio==null||audio.length==0||overflow.get())return;
-                if(!chunks.offer(audio.clone()))overflow.set(true);
+                if(id.equals(key)&&audio!=null)bytes.addAndGet(audio.length);
             }
-            public void onDone(String key){if(id.equals(key)){success.set(true);done.countDown();}}
-            public void onError(String key){if(id.equals(key))done.countDown();}
-            public void onError(String key,int code){if(id.equals(key))done.countDown();}
-            public void onStop(String key,boolean interrupted){if(id.equals(key))done.countDown();}
+            private void complete(String key,int status){
+                if(id.equals(key)&&result.compareAndSet(Integer.MIN_VALUE,status))done.countDown();
+            }
+            public void onDone(String key){complete(key,TextToSpeech.SUCCESS);}
+            public void onError(String key){complete(key,TextToSpeech.ERROR);}
+            public void onError(String key,int code){complete(key,code);}
+            public void onStop(String key,boolean interrupted){complete(key,-2);}
         };
-        Wave.Sink sink=(buf,n)->{
-            check(token);
-            if(n<=0)return;
-            if(callback.audioAvailable(buf,0,n)!=TextToSpeech.SUCCESS)throw new IOException("Reader rejected audio");
-            emitted.set(true);
-        };
-        Pcm pcm=null;
-        boolean useFile=false, completed=false;
+        boolean completed=false;
         try{
             synchronized(activeLock){
                 check(token);
                 if(t.setOnUtteranceProgressListener(listener)!=TextToSpeech.SUCCESS)
-                    throw new IOException("Listener rejected");
+                    throw new StageFailure("listener-rejected");
                 active=t;
-                if(t.synthesizeToFile(text,new Bundle(),file,id)!=TextToSpeech.SUCCESS)
-                    throw new IOException("Synthesis refused");
+                int code=t.synthesizeToFile(text,new Bundle(),file,id);
+                if(code!=TextToSpeech.SUCCESS)throw new StageFailure("file-request-code="+code);
             }
-            long deadline=SystemClock.elapsedRealtime()+(text.length()>160?15000:6500);
-            while(done.getCount()!=0 || !chunks.isEmpty()){
+            long deadline=SystemClock.elapsedRealtime()+18000;
+            while(!done.await(15,TimeUnit.MILLISECONDS)){
                 check(token);
-                byte[] audio=chunks.poll(15,TimeUnit.MILLISECONDS);
-                if(overflow.get()){
-                    if(emitted.get())throw new IOException("Audio queue overflow after streaming");
-                    useFile=true; chunks.clear();
-                }
-                if(audio!=null){
-                    int[] fmt=format.get();
-                    if(pcm==null && fmt==null)useFile=true;
-                    if(!useFile){
-                        if(pcm==null)try{pcm=new Pcm(fmt[0],fmt[1],fmt[2],callback.getMaxBufferSize(),sink);}
-                        catch(IOException|LinkageError invalid){useFile=true;}
-                        if(!useFile)try{pcm.accept(audio);}
-                        catch(LinkageError invalid){if(emitted.get())throw new IOException("Native audio failure",invalid);useFile=true;}
-                    }
-                    deadline=SystemClock.elapsedRealtime()+6500;
-                }else if(SystemClock.elapsedRealtime()>deadline)throw new IOException("Synthesis stalled");
+                if(SystemClock.elapsedRealtime()>deadline)throw new StageFailure("file-synthesis-timeout");
             }
             check(token);
-            if(!success.get())throw new IOException("Synthesis failed or stopped");
-            if(!useFile&&pcm!=null&&emitted.get())pcm.finish();
-            else if(!emitted.get())Wave.convert(file,callback.getMaxBufferSize(),sink);
-            if(!emitted.get())throw new IOException("Empty audio");
+            if(result.get()!=TextToSpeech.SUCCESS)throw new StageFailure("engine-result="+result.get());
+            Wave.Info info=null;
+            for(int attempt=0;attempt<12;attempt++){
+                check(token);
+                try{info=Wave.inspect(file);break;}
+                catch(Wave.Invalid|EOFException incomplete){
+                    if(attempt==11)throw incomplete;
+                    Thread.sleep(15);
+                }
+            }
+            if(info==null)throw new StageFailure("missing-wav");
+            record("wav-ready "+route+" rate="+info.rate+" bytes="+info.length+" callbacks="+bytes.get()+" sourceRate="+sampleRate.get());
+            check(token);
+            Wave.convert(file,callback.getMaxBufferSize(),(buf,n)->{
+                check(token);
+                if(n<=0)return;
+                int code=callback.audioAvailable(buf,0,n);
+                if(code!=TextToSpeech.SUCCESS){
+                    check(token);
+                    throw new StageFailure("reader-audio-code="+code);
+                }
+                emitted.set(true);
+            });
+            if(!emitted.get())throw new StageFailure("empty-converted-audio");
             completed=true;
         }finally{
-            closed.set(true);chunks.clear();
             synchronized(activeLock){
                 if(active==t){
                     active=null;
@@ -184,10 +195,9 @@ public class Engine extends RouterService {
             for(Router.Part part:detection.route(req.getCharSequenceText(),hint)){
                 check(token);
                 if(part.text.trim().isEmpty())continue;
-                for(int i=0;i<part.text.length();){
-                    int end=Math.min(i+TextToSpeech.getMaxSpeechInputLength(),part.text.length());
-                    if(end<part.text.length()&&Character.isHighSurrogate(part.text.charAt(end-1)))end--;
-                    String segment=part.text.substring(i,end);
+                for(String segment:Segments.split(part.text,Math.min(240,TextToSpeech.getMaxSpeechInputLength()))){
+                    check(token);
+                    if(segment.trim().isEmpty())continue;
                     boolean spoken=false;
                     for(int attempt=0;attempt<2&&!spoken;attempt++){
                         check(token);
@@ -204,19 +214,18 @@ public class Engine extends RouterService {
                         }catch(InterruptedIOException cancel){throw cancel;}
                         catch(Exception failure){
                             check(token);
-                            record("segment failure "+route+" "+failure.getClass().getSimpleName()+" attempt="+(attempt+1));
+                            record("segment failure "+route+" "+detail(failure)+" emitted="+emitted.get()+" attempt="+(attempt+1));
                             discard(t);
                             if(emitted.get()||attempt==1)throw failure;
                         }finally{if(file!=null)file.delete();}
                     }
-                    i=end;
                 }
             }
             check(token);callback.done();record("done "+token);
         }catch(InterruptedIOException cancelled){record("cancelled "+token);}
         catch(Exception|LinkageError failure){
             if(generation.token()==token){
-                record("failed "+route+" "+failure.getClass().getSimpleName());
+                record("failed "+route+" "+detail(failure));
                 try{callback.error(TextToSpeech.ERROR_SYNTHESIS);callback.done();}catch(RuntimeException ignored){}
             }
         }
